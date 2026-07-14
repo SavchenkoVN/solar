@@ -88,7 +88,8 @@ class SolarQCLI:
         p2: float,
         location: Optional[Dict[str, float]] = None,
         elevation_angle: Optional[float] = None,
-        beam_width: float = 0.7,
+        beam_width: Optional[float] = None,
+        antenna_diameter: Optional[float] = None,
         manual_fluxes: Optional[tuple] = None,
         power_unit: str = "linear",
     ) -> Dict[str, Any]:
@@ -129,14 +130,33 @@ class SolarQCLI:
                     "suggestion": "Elevation angle must be greater than 0 degrees (sun above horizon)",
                 }
 
-            if beam_width <= 0:
+            if beam_width is not None and beam_width <= 0:
                 return {
                     "success": False,
                     "error": f"Invalid beam width: {beam_width} degrees",
                     "suggestion": "Beam width must be a positive value",
                 }
 
+            if antenna_diameter is not None and antenna_diameter <= 0:
+                return {
+                    "success": False,
+                    "error": f"Invalid antenna diameter: {antenna_diameter} m",
+                    "suggestion": "Antenna diameter must be a positive value",
+                }
+
+            if beam_width is None and antenna_diameter is None:
+                beam_width = 0.7
+
             input_freq = freq * 1e9
+
+            # Ширина ДН для отображения/истории: если задан диаметр, а не ширина
+            # напрямую - считаем её по формуле θ = K·λ/D для данной частоты
+            if beam_width is None:
+                beam_width_deg = float(
+                    self.calculator.calculate_beam_width(input_freq, antenna_diameter)
+                )
+            else:
+                beam_width_deg = beam_width
 
             if location and not elevation_angle:
                 if not self.sun_position_available:
@@ -166,6 +186,7 @@ class SolarQCLI:
                 p1=p1,
                 freq=input_freq,
                 beam_width=beam_width,
+                antenna_diameter=antenna_diameter,
                 elevation_angle=elevation_angle,
                 latitude=location["latitude"] if location else None,
                 longitude=location["longitude"] if location else None,
@@ -178,7 +199,8 @@ class SolarQCLI:
                 "p2": p2,
                 "power_ratio": p2 / p1,
                 "q_value": q_value,
-                "beam_width": beam_width,
+                "beam_width": beam_width_deg,
+                "antenna_diameter": antenna_diameter,
                 "elevation_angle": elevation_angle,
                 "location": location,
                 "noaa_fluxes": {
@@ -294,6 +316,7 @@ class SolarQCLI:
                             "power_ratio",
                             "q_value",
                             "beam_width",
+                            "antenna_diameter",
                             "elevation_angle",
                             "quality_score",
                         ]
@@ -309,6 +332,9 @@ class SolarQCLI:
                                 "power_ratio": measurement["power_ratio"],
                                 "q_value": measurement["q_value"],
                                 "beam_width": measurement["beam_width"],
+                                "antenna_diameter": measurement.get(
+                                    "antenna_diameter", "N/A"
+                                ),
                                 "elevation_angle": measurement.get(
                                     "elevation_angle", "N/A"
                                 ),
@@ -473,7 +499,13 @@ class SolarQCLI:
         if measurement.get("location"):
             loc = measurement["location"]
             print(f"Location: {loc['latitude']:.2f}°N, {loc['longitude']:.2f}°E")
-        print(f"Beam Width: {measurement['beam_width']:.2f}°")
+        if measurement.get("antenna_diameter"):
+            print(
+                f"Antenna Diameter: {measurement['antenna_diameter']:.2f} m "
+                f"(beam width computed: {measurement['beam_width']:.2f}°)"
+            )
+        else:
+            print(f"Beam Width: {measurement['beam_width']:.2f}°")
 
         quality = measurement.get("quality_assessment", {})
         if quality:
@@ -605,11 +637,18 @@ Examples:
     measure_parser.add_argument(
         "--elevation", type=float, help="Manual elevation angle override (degrees)"
     )
-    measure_parser.add_argument(
+    beam_group = measure_parser.add_mutually_exclusive_group()
+    beam_group.add_argument(
         "--beam-width",
         type=float,
-        default=0.7,
-        help="Antenna beam width in degrees (default: 0.7)",
+        help="Antenna beam width in degrees (default: 0.7 if neither "
+        "--beam-width nor --diameter is given)",
+    )
+    beam_group.add_argument(
+        "--diameter",
+        type=float,
+        help="Antenna dish diameter in meters - beam width is computed "
+        "from it as theta = 62*lambda/D for the given frequency",
     )
     measure_parser.add_argument(
         "--save", action="store_true", help="Save measurement to history"
@@ -673,6 +712,7 @@ Examples:
                 location=location,
                 elevation_angle=elevation_angle,
                 beam_width=args.beam_width,
+                antenna_diameter=args.diameter,
                 power_unit="dbm" if args.dbm else "linear",
             )
 
@@ -788,10 +828,29 @@ Examples:
                                 print("Error: Please enter a valid number")
                                 continue
 
-                    beam_width = 0.7
-                    bw_input = input(f"Beam width (degrees) [{beam_width}]: ").strip()
-                    if bw_input:
-                        beam_width = float(bw_input)
+                    beam_width = None
+                    antenna_diameter = None
+                    beam_choice = (
+                        input(
+                            "Specify beam width directly, or antenna dish diameter? "
+                            "[beam/diameter, default beam=0.7°]: "
+                        )
+                        .strip()
+                        .lower()
+                    )
+                    if beam_choice == "diameter":
+                        d_input = input(
+                            "Antenna dish diameter (meters) [e.g., 2.4]: "
+                        ).strip()
+                        if d_input:
+                            antenna_diameter = float(d_input)
+                    else:
+                        beam_width = 0.7
+                        bw_input = input(
+                            f"Beam width (degrees) [{beam_width}]: "
+                        ).strip()
+                        if bw_input:
+                            beam_width = float(bw_input)
 
                     result = cli.calculate_q(
                         freq=freq,
@@ -800,6 +859,7 @@ Examples:
                         location=location,
                         elevation_angle=elevation_angle,
                         beam_width=beam_width,
+                        antenna_diameter=antenna_diameter,
                         power_unit=power_unit,
                     )
 

@@ -416,17 +416,24 @@ class RadioAstronomyCalculator:
     Attributes:
         noaa_handler: Обработчик данных NOAA
         sun_calculator: Калькулятор положения Солнца
-        beam_width_deg: Ширина ДН по половинной мощности
+        beam_width_deg: Ширина ДН по половинной мощности (фиксированная, если
+            antenna_diameter не задан)
+        antenna_diameter: Диаметр зеркала антенны, м (если задан, ширина ДН
+            рассчитывается по частоте, а не берётся фиксированной)
         pressure: Атмосферное давление (гПа)
         water_vapor_density: Плотность водяного пара (г/м³)
         temperature: Температура (K)
     """
 
     SUN_DIAMETER = 0.5333  # 32' в градусах
+    # Коэффициент в формуле ширины ДН зеркальной антенны θ = K·λ/D (тот же,
+    # что используется для угловой поправки космических источников в cosmic_sources.py)
+    BEAM_WIDTH_COEFFICIENT = 62.0
 
     def __init__(
         self,
-        beam_width_deg: float = 0.7,
+        beam_width_deg: float = None,
+        antenna_diameter: float = None,
         pressure: float = 1013.15,
         water_vapor_density: float = 7.5,
         temperature: float = 288.15,
@@ -435,14 +442,25 @@ class RadioAstronomyCalculator:
         """
         Инициализация калькулятора
 
+        Ширину ДН можно задать напрямую (beam_width_deg) либо через диаметр
+        зеркала антенны (antenna_diameter) — в этом случае она рассчитывается
+        по формуле θ = K·λ/D индивидуально для каждой частоты расчёта.
+        Если не задано ни то, ни другое, используется значение по умолчанию
+        beam_width_deg=0.7°.
+
         Args:
-            beam_width_deg: Ширина ДН по половинной мощности в градусах
+            beam_width_deg: Ширина ДН по половинной мощности в градусах (фиксированная)
+            antenna_diameter: Диаметр зеркала антенны в метрах
             pressure: Атмосферное давление в гПа
             water_vapor_density: Плотность водяного пара в г/м³
             temperature: Температура в Кельвинах
             cache_dir: Директория для кэширования
         """
+        if beam_width_deg is None and antenna_diameter is None:
+            beam_width_deg = 0.7
+
         self.beam_width_deg = beam_width_deg
+        self.antenna_diameter = antenna_diameter
         self.pressure = pressure
         self.water_vapor_density = water_vapor_density
         self.temperature = temperature
@@ -498,8 +516,35 @@ class RadioAstronomyCalculator:
         """
         return 10 ** (0.1 * dB)
 
+    def calculate_beam_width(
+        self,
+        freq: Union[float, np.ndarray],
+        antenna_diameter: float,
+    ) -> Union[float, np.ndarray]:
+        """
+        Ширина ДН зеркальной антенны по половинной мощности
+
+        θ₀ = K • λ / D
+
+        где K - эмпирический коэффициент (по умолчанию 62, как для угловой
+        поправки космических источников в cosmic_sources.py), λ - длина волны,
+        D - диаметр зеркала антенны
+
+        Args:
+            freq: Частота в Гц (скаляр или массив)
+            antenna_diameter: Диаметр зеркала антенны в метрах
+
+        Returns:
+            Ширина ДН в градусах (того же типа, что freq)
+        """
+        wavelength = self.get_wavelength(freq)
+        return self.BEAM_WIDTH_COEFFICIENT * wavelength / antenna_diameter
+
     def calculate_c2_pointing_correction(
-        self, beam_width: Union[float, np.ndarray] = None
+        self,
+        beam_width: Union[float, np.ndarray] = None,
+        freq: Union[float, np.ndarray] = None,
+        antenna_diameter: float = None,
     ) -> Union[float, np.ndarray]:
         """
         Поправочный коэффициент C₂ на неточность наведения (формула 6 методики)
@@ -508,14 +553,29 @@ class RadioAstronomyCalculator:
 
         где d = 32' = 0.5333° (диаметр Солнца), θ₀ - ширина ДН по половинной мощности
 
+        Приоритет определения θ₀: явный beam_width > расчёт по antenna_diameter
+        (свой или из __init__) и freq > фиксированный beam_width_deg из __init__.
+
         Args:
-            beam_width: Ширина ДН в градусах (None = значение из __init__)
+            beam_width: Ширина ДН в градусах, если известна напрямую
+            freq: Частота в Гц - нужна для расчёта θ₀ по диаметру антенны
+            antenna_diameter: Диаметр зеркала антенны в метрах (None = значение из __init__)
 
         Returns:
-            Коэффициент C₂ (того же типа, что beam_width)
+            Коэффициент C₂ (того же типа, что beam_width/freq)
         """
         if beam_width is None:
-            beam_width = self.beam_width_deg
+            diameter = (
+                antenna_diameter if antenna_diameter is not None else self.antenna_diameter
+            )
+            if diameter is not None:
+                if freq is None:
+                    raise ValueError(
+                        "Для расчёта ширины ДН по диаметру антенны нужна частота (freq)"
+                    )
+                beam_width = self.calculate_beam_width(freq, diameter)
+            else:
+                beam_width = self.beam_width_deg
 
         return 1 + 0.38 * (self.SUN_DIAMETER / beam_width) ** 2
 
@@ -1404,6 +1464,7 @@ class RadioAstronomyCalculator:
         p1: float,
         freq: Union[float, np.ndarray],
         beam_width: Union[float, np.ndarray] = None,
+        antenna_diameter: float = None,
         elevation_angle: Optional[float] = None,
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
@@ -1421,7 +1482,10 @@ class RadioAstronomyCalculator:
             p2: Мощность Солнца + шум
             p1: Мощность только шума
             freq: Частота в Гц (скаляр или массив)
-            beam_width: Ширина ДН в градусах (опционально)
+            beam_width: Ширина ДН в градусах (опционально, приоритет над antenna_diameter)
+            antenna_diameter: Диаметр зеркала антенны в метрах - если задан (или
+                задан в __init__) и beam_width не указан, ширина ДН рассчитывается
+                по формуле θ = K·λ/D для каждой частоты
             elevation_angle: Угол места в градусах (ручной ввод) - ПРИОРИТЕТ
             latitude: Широта для авто-расчета угла (градусы)
             longitude: Долгота для авто-расчета угла (градусы)
@@ -1476,7 +1540,9 @@ class RadioAstronomyCalculator:
         wavelength = self.get_wavelength(freq_array)
 
         # Расчет коэффициента C₂
-        c2 = self.calculate_c2_pointing_correction(beam_width)
+        c2 = self.calculate_c2_pointing_correction(
+            beam_width, freq=freq_array, antenna_diameter=antenna_diameter
+        )
 
         # Расчет коэффициента C₁
         c1 = self.calculate_c1_atmospheric_correction(freq_array, elevation)

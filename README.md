@@ -89,11 +89,13 @@ export PYTHONPATH="${PYTHONPATH}:$(pwd)/src"
 from solar_astronomy_calculator import RadioAstronomyCalculator
 
 calc = RadioAstronomyCalculator(
-    beam_width_deg=0.7,       # ширина ДН, градусы
+    antenna_diameter=2.4,     # диаметр зеркала антенны, м — ширина ДН считается
+                              # автоматически по частоте (θ = 62·λ/D)
     pressure=1013.15,         # давление, гПа
     water_vapor_density=7.5,  # плотность водяного пара, г/м³
     temperature=288.15,       # температура, К
 )
+# Альтернатива - задать ширину ДН напрямую: RadioAstronomyCalculator(beam_width_deg=0.7)
 
 p2 = 1.1   # мощность "Солнце + шум"
 p1 = 1.0   # мощность "только шум"
@@ -195,6 +197,7 @@ solar_astronomy_calculator/
 - `interpolate_solar_flux()` — интерполяция потока Солнца по данным NOAA (формулы 2-3)
 - `calculate_c1_atmospheric_correction()` — поправка C₁ (формулы 4-5)
 - `calculate_c2_pointing_correction()` — поправка C₂ (формула 6)
+- `calculate_beam_width()` — ширина ДН зеркальной антенны по диаметру (θ = 62·λ/D)
 - `plot_quality_vs_frequency()` — график Q(f)
 
 ### Космические источники (`create_cosmic_source`)
