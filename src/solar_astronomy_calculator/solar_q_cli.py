@@ -10,21 +10,38 @@ from typing import Optional, Dict, List, Any
 import numpy as np
 
 from .radio_astronomy_calculator import RadioAstronomyCalculator
+from .solar_q_config import load_config
 
 
 class SolarQCLI:
-    def __init__(self, cache_dir: str = None, history_dir: str = None):
-        self.cache_dir = (
-            Path(cache_dir) if cache_dir else Path.home() / ".solar_q_cache"
+    def __init__(
+        self,
+        cache_dir: str = None,
+        history_dir: str = None,
+        config_path: str = None,
+    ):
+        self.config = load_config(config_path)
+        storage_cfg = self.config["storage"]
+
+        self.cache_dir = Path(
+            cache_dir or storage_cfg.get("cache_dir") or Path.home() / ".solar_q_cache"
         )
-        self.history_dir = (
-            Path(history_dir) if history_dir else Path.home() / ".solar_q_history"
+        self.history_dir = Path(
+            history_dir
+            or storage_cfg.get("history_dir")
+            or Path.home() / ".solar_q_history"
         )
         self.history_file = self.history_dir / "measurements.json"
 
         self._setup_directories()
 
-        self.calculator = RadioAstronomyCalculator(cache_dir=str(self.cache_dir))
+        atmosphere_cfg = self.config["atmosphere"]
+        self.calculator = RadioAstronomyCalculator(
+            cache_dir=str(self.cache_dir),
+            pressure=atmosphere_cfg["pressure"],
+            water_vapor_density=atmosphere_cfg["water_vapor_density"],
+            temperature=atmosphere_cfg["temperature"],
+        )
         self.sun_position_available = True
 
         if self.calculator.sun_calculator is None:
@@ -94,6 +111,25 @@ class SolarQCLI:
         power_unit: str = "linear",
     ) -> Dict[str, Any]:
         try:
+            # Значения по умолчанию из конфигурации (используются только если
+            # соответствующий параметр не передан явно вызывающим кодом/флагом)
+            if beam_width is None and antenna_diameter is None:
+                antenna_cfg = self.config["antenna"]
+                antenna_diameter = antenna_cfg.get("diameter")
+                if antenna_diameter is None:
+                    beam_width = antenna_cfg.get("beam_width_deg")
+
+            if location is None and elevation_angle is None:
+                location_cfg = self.config["location"]
+                if (
+                    location_cfg.get("latitude") is not None
+                    and location_cfg.get("longitude") is not None
+                ):
+                    location = {
+                        "latitude": location_cfg["latitude"],
+                        "longitude": location_cfg["longitude"],
+                    }
+
             # Показания маркера анализатора спектра обычно снимаются в дБм -
             # переводим в линейные единицы до дальнейшей обработки (используется
             # только отношение P2/P1, поэтому абсолютная калибровка не нужна)
@@ -604,7 +640,16 @@ Examples:
 
   # Average over only the last 5 saved measurements
   solar-q average --last 5
+
+  # Use a specific configuration file (antenna, location, atmosphere defaults)
+  solar-q --config my_site.yaml measure --freq 20.0 --p1 1.0 --p2 1.1
         """,
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        help="Path to a solar_q_config.yaml file (default search order: "
+        "~/.solar_q_config.yaml, then ./solar_q_config.yaml)",
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -695,7 +740,11 @@ Examples:
         parser.print_help()
         sys.exit(1)
 
-    cli = SolarQCLI()
+    try:
+        cli = SolarQCLI(config_path=args.config)
+    except FileNotFoundError as e:
+        print(f"Error: {e}")
+        sys.exit(1)
 
     try:
         if args.command == "measure":

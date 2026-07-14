@@ -127,6 +127,8 @@ print(f"Принятая мощность: {power_db:.2f} дБ")
 
 ```bash
 # Измерение по Солнцу: линейные значения мощности
+# (диаметр антенны, координаты, атмосфера берутся из solar_q_config.yaml —
+# см. раздел "Конфигурация" ниже; при необходимости их можно переопределить флагами)
 solar-q measure --freq 20.0 --p1 1.0 --p2 1.1 --elevation 45.0 --save
 
 # Измерение по Солнцу: показания маркера анализатора спектра в дБм
@@ -148,6 +150,27 @@ cosmic-q test cassiopeia
 Подробности по каждому CLI — в `docs/CLI_README.md` (Солнце) и `docs/COSMIC_README.md`
 (космические источники).
 
+## Конфигурация (solar_q_config.yaml)
+
+Параметры площадки/антенны/атмосферы, не меняющиеся от измерения к измерению,
+задаются в `solar_q_config.yaml` (в корне проекта, либо в `~/.solar_q_config.yaml`
+для персональной конфигурации — она имеет приоритет). Явные флаги команды
+(`--diameter`, `--lat`/`--lon` и т.д.) всегда важнее значений из файла.
+
+```yaml
+antenna:
+  diameter: 2.4        # м — ширина ДН считается автоматически по θ=62·λ/D
+location:
+  latitude: 55.75
+  longitude: 37.6
+atmosphere:
+  pressure: 1013.15
+  water_vapor_density: 7.5
+  temperature: 288.15
+```
+
+Подробнее — раздел «Файл конфигурации» в `docs/CLI_README.md`.
+
 ## Структура проекта
 
 ```
@@ -156,6 +179,7 @@ solar_astronomy_calculator/
 ├── setup.py                        # установка пакета
 ├── requirements.txt                 # зависимости
 ├── MANIFEST.in
+├── solar_q_config.yaml             # конфигурация площадки/антенны/атмосферы для solar-q
 │
 ├── src/solar_astronomy_calculator/
 │   ├── __init__.py                  # публичный API пакета
@@ -163,7 +187,8 @@ solar_astronomy_calculator/
 │   ├── cosmic_sources.py            # 8 космических источников
 │   ├── atmospheric_models.py        # модель ITU-R P.676-11
 │   ├── flux_calculator.py           # вспомогательные формулы потока/мощности
-│   ├── configuration.py             # система конфигурации источников
+│   ├── configuration.py             # система конфигурации источников (cosmic-q)
+│   ├── solar_q_config.py            # загрузка solar_q_config.yaml
 │   ├── solar_q_cli.py               # CLI solar-q
 │   └── cosmic_q_cli.py              # CLI cosmic-q
 │
