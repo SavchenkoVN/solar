@@ -34,6 +34,7 @@ pyenv.cfg
 venv/
 ENV/
 env/
+.venv/
 
 # IDE
 .vscode/
