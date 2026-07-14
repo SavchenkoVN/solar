@@ -1,0 +1,124 @@
+{
+  "version": "1.0.0",
+  "created": "2024-07-14T00:00:00Z",
+  "cosmic_sources": {
+    "cassiopeia_a": {
+      "name": "Cassiopeia A",
+      "alias": ["cassiopeia", "casa"],
+      "coeff1": 5.410,
+      "coeff2": 0.720,
+      "reference_year": 1980,
+      "temporal_correction": 0.0097,
+      "description": "Supernova remnant with temporal flux decay",
+      "ra": "23h 23m 24s",
+      "dec": "+58° 48\" 54'",
+      "flux_at_1ghz": 2720
+    },
+    "taurus_a": {
+      "name": "Taurus A (Crab Nebula)",
+      "alias": ["taurus", "taua"],
+      "coeff1": 3.794,
+      "coeff2": 0.278,
+      "description": "Supernova remnant in constellation Taurus",
+      "ra": "05h 34m 32s",
+      "dec": "+22° 00\" 52'",
+      "flux_at_1ghz": 990
+    },
+    "cygnus_a": {
+      "name": "Cygnus A",
+      "alias": ["cygnus", "cyga"],
+      "coeff1": 7.256,
+      "coeff2": 1.279,
+      "description": "Powerful radio galaxy in constellation Cygnus",
+      "ra": "19h 59m 28s",
+      "dec": "+40° 44\" 02'",
+      "flux_at_1ghz": 15900
+    },
+    "orion_a": {
+      "name": "Orion A",
+      "alias": ["orion", "oria"],
+      "coeff1": 3.317,
+      "coeff2": 0.204,
+      "description": "Star forming region in constellation Orion",
+      "ra": "05h 35m 14s",
+      "dec": "-05° 23\" 15'",
+      "flux_at_1ghz": 520
+    },
+    "virgo_a": {
+      "name": "Virgo A",
+      "alias": ["virgo", "vira"],
+      "coeff1": 6.541,
+      "coeff2": 1.289,
+      "description": "Radio galaxy in Virgo cluster",
+      "ra": "12h 30m 49s",
+      "dec": "+12° 23\" 28'",
+      "flux_at_1ghz": 93.4
+    },
+    "omega_a": {
+      "name": "Omega A",
+      "alias": ["omega", "omea"],
+      "coeff1": 4.056,
+      "coeff2": 0.378,
+      "description": "Supernova remnant in constellation Ophiuchus",
+      "ra": "17h 27m 18s",
+      "dec": "-21° 27\" 10'",
+      "flux_at_1ghz": 180
+    },
+    "sun": {
+      "name": "Sun",
+      "alias": ["sol"],
+      "description": "Solar radio flux (variable)",
+      "type": "variable",
+      "reference": "NOAA solar radio flux data"
+    },
+    "moon": {
+      "name": "Moon",
+      "alias": ["luna"],
+      "description": "Lunar thermal emission",
+      "type": "thermal",
+      "temperature": 230,
+      "angular_diameter": 0.5
+    }
+  },
+  "atmospheric": {
+    "default": {
+      "pressure": 1013.15,
+      "water_vapor_density": 7.5,
+      "temperature": 288.15
+    },
+    "high_humidity": {
+      "pressure": 1013.15,
+      "water_vapor_density": 15.0,
+      "temperature": 298.15
+    },
+    "high_altitude": {
+      "pressure": 600.0,
+      "water_vapor_density": 2.0,
+      "temperature": 250.0
+    }
+  },
+  "antenna": {
+    "default_beam_width": 0.7,
+    "diameter_12m": {
+      "beam_width": 0.55,
+      "description": "12-meter diameter antenna"
+    },
+    "diameter_25m": {
+      "beam_width": 0.3,
+      "description": "25-meter diameter antenna"
+    }
+  },
+  "calculation": {
+    "default_elevation_angle": 22.0,
+    "default_frequency": 20000000000,
+    "cache_timeout_minutes": 60,
+    "max_calculation_time_ms": 1.0
+  },
+  "units": {
+    "frequency": "Hz",
+    "flux_density": "W/m²/Hz",
+    "power": "dB",
+    "temperature": "K",
+    "angle": "degrees"
+  }
+}
