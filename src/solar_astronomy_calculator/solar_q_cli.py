@@ -10,13 +10,16 @@ import numpy as np
 
 from .radio_astronomy_calculator import RadioAstronomyCalculator
 from .solar_q_config import load_config
+from .history_store import MeasurementHistoryMixin
+from .measurement import assess_measurement_quality, validate_measurement_inputs
 
 
-class SolarQCLI:
+class SolarQCLI(MeasurementHistoryMixin):
     """Ядро CLI-инструмента solar-q: расчёт добротности, история измерений.
 
     Инкапсулирует загрузку конфигурации, работу с кэшем/историей на диске
-    и обращение к `RadioAstronomyCalculator` для самого расчёта Q.
+    (см. `MeasurementHistoryMixin`) и обращение к `RadioAstronomyCalculator`
+    для самого расчёта Q.
     """
 
     def __init__(
@@ -63,45 +66,6 @@ class SolarQCLI:
             self.sun_position_available = False
             print("Warning: Automatic sun position calculation is not available")
             print("        Use manual elevation angle with --elevation parameter")
-
-    def _setup_directories(self):
-        """Создаёт директории кэша и истории измерений, если их ещё нет."""
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.history_dir.mkdir(parents=True, exist_ok=True)
-
-    def _load_history(self) -> List[Dict[str, Any]]:
-        """Загружает историю измерений из файла на диске.
-
-        Returns:
-            Список сохранённых измерений. Пустой список, если файл истории
-            отсутствует или повреждён (некорректный JSON).
-        """
-        if self.history_file.exists():
-            try:
-                with open(self.history_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return []
-        return []
-
-    def _save_history(self, history: List[Dict[str, Any]]):
-        """Перезаписывает файл истории измерений на диске.
-
-        Args:
-            history: Полный список измерений для сохранения.
-        """
-        with open(self.history_file, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2, ensure_ascii=False)
-
-    def _add_to_history(self, measurement: Dict[str, Any]):
-        """Добавляет одно измерение в конец истории и сохраняет её на диск.
-
-        Args:
-            measurement: Словарь с результатами измерения (как в `measure`).
-        """
-        history = self._load_history()
-        history.append(measurement)
-        self._save_history(history)
 
     def average_quality(self, last_n: Optional[int] = None) -> Dict[str, Any]:
         """Считает среднее арифметическое Q по сохранённым измерениям.
@@ -205,57 +169,11 @@ class SolarQCLI:
                 p1 = 10 ** (p1 / 10)
                 p2 = 10 ** (p2 / 10)
 
-            # Input validation
-            if p1 <= 0:
-                return {
-                    "success": False,
-                    "error": "Invalid P1 value: must be greater than 0",
-                    "suggestion": "Check your noise power measurement (P1) and ensure it's a positive value",
-                }
-
-            if p2 <= 0:
-                return {
-                    "success": False,
-                    "error": "Invalid P2 value: must be greater than 0",
-                    "suggestion": "Check your sun+noise power measurement (P2) and ensure it's a positive value",
-                }
-
-            if p2 <= p1:
-                return {
-                    "success": False,
-                    "error": f"Invalid P1/P2: P2 ({p2:.4g}) must be greater than P1 ({p1:.4g})",
-                    "suggestion": "P2 is the sun+noise reading and must exceed P1 (noise-only). "
-                    "Check that P1/P2 were not swapped, and that the antenna was pointed "
-                    "at the sun for P2.",
-                }
-
-            if freq <= 1.0 or freq > 100.0:
-                return {
-                    "success": False,
-                    "error": f"Invalid frequency: {freq} GHz",
-                    "suggestion": "Frequency should be between 1.0 and 100.0 GHz for optimal accuracy",
-                }
-
-            if elevation_angle is not None and elevation_angle <= 0:
-                return {
-                    "success": False,
-                    "error": f"Invalid elevation angle: {elevation_angle} degrees",
-                    "suggestion": "Elevation angle must be greater than 0 degrees (sun above horizon)",
-                }
-
-            if beam_width is not None and beam_width <= 0:
-                return {
-                    "success": False,
-                    "error": f"Invalid beam width: {beam_width} degrees",
-                    "suggestion": "Beam width must be a positive value",
-                }
-
-            if antenna_diameter is not None and antenna_diameter <= 0:
-                return {
-                    "success": False,
-                    "error": f"Invalid antenna diameter: {antenna_diameter} m",
-                    "suggestion": "Antenna diameter must be a positive value",
-                }
+            validation_error = validate_measurement_inputs(
+                freq, p1, p2, elevation_angle, beam_width, antenna_diameter
+            )
+            if validation_error is not None:
+                return {"success": False, **validation_error}
 
             if beam_width is None and antenna_diameter is None:
                 beam_width = 0.7
@@ -324,7 +242,7 @@ class SolarQCLI:
                 else "auto",
             }
 
-            quality_assessment = self._assess_quality(q_value, p2 / p1, measurement)
+            quality_assessment = assess_measurement_quality(q_value, p2 / p1, measurement)
             measurement["quality_assessment"] = quality_assessment
 
             return {"success": True, "measurement": measurement, "q_value": q_value}
@@ -335,70 +253,6 @@ class SolarQCLI:
                 "error": str(e),
                 "suggestion": self._get_error_suggestion(str(e)),
             }
-
-    def _assess_quality(
-        self, q_value: float, power_ratio: float, measurement: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """Оценивает пригодность результата измерения по условиям методики.
-
-        Args:
-            q_value: Рассчитанное значение добротности Q, К⁻¹.
-            power_ratio: Отношение мощностей P2/P1.
-            measurement: Словарь измерения (используются `elevation_angle`
-                и `beam_width` для проверки условий).
-
-        Returns:
-            Словарь с ключами `score` (`"good"`/`"fair"`/`"poor"`),
-            `issues`, `warnings` и `suggestions` — списки текстовых замечаний.
-        """
-        issues = []
-        warnings = []
-        quality_score = "good"
-
-        if power_ratio < 1.05:
-            issues.append(
-                f"Low power ratio (P2/P1 = {power_ratio:.3f}) - measurement may be unreliable"
-            )
-            quality_score = "poor"
-        elif power_ratio < 1.1:
-            warnings.append(
-                f"Moderate power ratio (P2/P1 = {power_ratio:.3f}) - ensure proper sun pointing"
-            )
-            quality_score = "fair"
-
-        if measurement.get("elevation_angle", 90) < 15:
-            warnings.append(
-                f"Low elevation angle ({measurement['elevation_angle']:.1f}°) - atmospheric effects increased"
-            )
-            if quality_score == "good":
-                quality_score = "fair"
-        elif measurement.get("elevation_angle", 90) < 5:
-            issues.append(
-                f"Very low elevation angle ({measurement['elevation_angle']:.1f}°) - atmospheric effects severe"
-            )
-            quality_score = "poor"
-
-        if measurement.get("beam_width", 0.7) > 1.0:
-            warnings.append(
-                f"Wide beam width ({measurement['beam_width']:.1f}°) - pointing accuracy reduced"
-            )
-
-        suggestions = []
-        if "low sun" in str(issues).lower():
-            suggestions.append(
-                "Remind: Wait for higher sun elevation or measure at different time"
-            )
-        if "beam width" in str(warnings).lower():
-            suggestions.append(
-                "Consider using narrower beam antenna for improved accuracy"
-            )
-
-        return {
-            "score": quality_score,
-            "issues": issues,
-            "warnings": warnings,
-            "suggestions": suggestions,
-        }
 
     def _get_error_suggestion(self, error_msg: str) -> str:
         """Подбирает подсказку пользователю по тексту возникшей ошибки.

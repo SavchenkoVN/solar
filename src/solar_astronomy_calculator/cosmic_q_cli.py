@@ -8,22 +8,23 @@ depend on SolarQCLI.
 """
 
 import argparse
-import json
-import csv
 import sys
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 import numpy as np
 
+from .history_store import MeasurementHistoryMixin
 
-class CosmicQCLI:
+
+class CosmicQCLI(MeasurementHistoryMixin):
     """
     Cosmic Radio Source Q Measurement CLI
 
     Independent of SolarQCLI - has its own cache/history directories and
     configuration (via cosmic_sources/flux_calculator/configuration).
+    Shares cache/history file handling with SolarQCLI via
+    MeasurementHistoryMixin (history_store.py).
     """
 
     def __init__(self, cache_dir: str = None, history_dir: str = None):
@@ -64,32 +65,6 @@ class CosmicQCLI:
         except ImportError as e:
             print(f"Warning: Configuration manager not available: {e}")
             self.config_manager = None
-
-    def _setup_directories(self):
-        """Setup cache and history directories"""
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.history_dir.mkdir(parents=True, exist_ok=True)
-
-    def _load_history(self) -> List[Dict[str, Any]]:
-        """Load measurement history"""
-        if self.history_file.exists():
-            try:
-                with open(self.history_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, IOError):
-                return []
-        return []
-
-    def _save_history(self, history: List[Dict[str, Any]]):
-        """Save measurement history"""
-        with open(self.history_file, "w", encoding="utf-8") as f:
-            json.dump(history, f, indent=2, ensure_ascii=False)
-
-    def _add_to_history(self, measurement: Dict[str, Any]):
-        """Add measurement to history"""
-        history = self._load_history()
-        history.append(measurement)
-        self._save_history(history)
 
     def calculate_cosmic_power(
         self,
