@@ -10,7 +10,6 @@ Provides comprehensive configuration system for cosmic source calculator:
 """
 
 import json
-import yaml
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Union
 import warnings

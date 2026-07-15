@@ -167,6 +167,8 @@ atmosphere:
   pressure: 1013.15
   water_vapor_density: 7.5
   temperature: 288.15
+measurement:
+  power_unit: dbm       # "dbm" или "linear" - единицы P1/P2 по умолчанию
 ```
 
 Подробнее — раздел «Файл конфигурации» в `docs/CLI_README.md`.

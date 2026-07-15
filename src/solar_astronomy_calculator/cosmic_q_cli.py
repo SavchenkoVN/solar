@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """
-Cosmic Q CLI - Extended functionality for cosmic radio source measurements
+Cosmic Q CLI - measurement CLI for cosmic radio sources (Cassiopeia A, etc.)
 
-Builds on existing solar-q functionality with new cosmic source support:
-- All existing solar-q commands work exactly as before
-- New cosmic-q command for cosmic radio sources
-- Configuration management for source parameters
-- Extended measurement capabilities
-
-Backward compatibility maintained:
-- All existing imports work as before
-- All existing solar-q commands unchanged
-- Solar calculations use existing solar_q_cli functionality
+Standalone from solar-q: uses cosmic_sources/flux_calculator/configuration
+for source parameters, its own cache/history directories, and does not
+depend on SolarQCLI.
 """
 
 import argparse
@@ -29,8 +22,8 @@ class CosmicQCLI:
     """
     Cosmic Radio Source Q Measurement CLI
 
-    Extends SolarQCLI with cosmic source capabilities while maintaining
-    full backward compatibility with existing solar-q functionality.
+    Independent of SolarQCLI - has its own cache/history directories and
+    configuration (via cosmic_sources/flux_calculator/configuration).
     """
 
     def __init__(self, cache_dir: str = None, history_dir: str = None):
@@ -71,17 +64,6 @@ class CosmicQCLI:
         except ImportError as e:
             print(f"Warning: Configuration manager not available: {e}")
             self.config_manager = None
-
-        # Import existing solar CLI for backward compatibility
-        self.solar_cli = None
-        try:
-            from .solar_q_cli import SolarQCLI
-
-            self.solar_cli = SolarQCLI(
-                cache_dir=str(self.cache_dir), history_dir=str(self.history_dir)
-            )
-        except ImportError:
-            print("Warning: Solar Q CLI not available for backward compatibility")
 
     def _setup_directories(self):
         """Setup cache and history directories"""

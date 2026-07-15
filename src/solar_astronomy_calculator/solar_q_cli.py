@@ -3,7 +3,6 @@ import argparse
 import json
 import csv
 import sys
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, List, Any
@@ -14,12 +13,28 @@ from .solar_q_config import load_config
 
 
 class SolarQCLI:
+    """Ядро CLI-инструмента solar-q: расчёт добротности, история измерений.
+
+    Инкапсулирует загрузку конфигурации, работу с кэшем/историей на диске
+    и обращение к `RadioAstronomyCalculator` для самого расчёта Q.
+    """
+
     def __init__(
         self,
         cache_dir: str = None,
         history_dir: str = None,
         config_path: str = None,
     ):
+        """Инициализирует CLI: загружает конфиг, готовит директории и калькулятор.
+
+        Args:
+            cache_dir: Явный путь к директории кэша (данные NOAA, эфемериды
+                Skyfield). Приоритетнее значения из конфигурации.
+            history_dir: Явный путь к директории истории измерений.
+                Приоритетнее значения из конфигурации.
+            config_path: Путь к файлу `solar_q_config.yaml`. Если не задан,
+                используется стандартный порядок поиска (см. `solar_q_config`).
+        """
         self.config = load_config(config_path)
         storage_cfg = self.config["storage"]
 
@@ -49,14 +64,18 @@ class SolarQCLI:
             print("Warning: Automatic sun position calculation is not available")
             print("        Use manual elevation angle with --elevation parameter")
 
-    def _get_system_time_utc(self) -> datetime:
-        return datetime.utcnow()
-
     def _setup_directories(self):
+        """Создаёт директории кэша и истории измерений, если их ещё нет."""
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.history_dir.mkdir(parents=True, exist_ok=True)
 
     def _load_history(self) -> List[Dict[str, Any]]:
+        """Загружает историю измерений из файла на диске.
+
+        Returns:
+            Список сохранённых измерений. Пустой список, если файл истории
+            отсутствует или повреждён (некорректный JSON).
+        """
         if self.history_file.exists():
             try:
                 with open(self.history_file, "r", encoding="utf-8") as f:
@@ -66,18 +85,37 @@ class SolarQCLI:
         return []
 
     def _save_history(self, history: List[Dict[str, Any]]):
+        """Перезаписывает файл истории измерений на диске.
+
+        Args:
+            history: Полный список измерений для сохранения.
+        """
         with open(self.history_file, "w", encoding="utf-8") as f:
             json.dump(history, f, indent=2, ensure_ascii=False)
 
     def _add_to_history(self, measurement: Dict[str, Any]):
+        """Добавляет одно измерение в конец истории и сохраняет её на диск.
+
+        Args:
+            measurement: Словарь с результатами измерения (как в `measure`).
+        """
         history = self._load_history()
         history.append(measurement)
         self._save_history(history)
 
     def average_quality(self, last_n: Optional[int] = None) -> Dict[str, Any]:
-        """
-        Среднее арифметическое Q по сохранённым измерениям (формула 7 методики):
-        Q = (1/n) * sum(Qi)
+        """Считает среднее арифметическое Q по сохранённым измерениям.
+
+        Реализует формулу 7 методики: Q = (1/n) * sum(Qi).
+
+        Args:
+            last_n: Если указано, усредняются только последние N измерений
+                из истории. Если None — усредняются все сохранённые измерения.
+
+        Returns:
+            При наличии измерений: словарь с ключами `success` (True),
+            `n` (число измерений), `q_mean`, `q_std` и `q_values`.
+            Если история пуста: `{"success": False, "error": ...}`.
         """
         history = self._load_history()
         if last_n:
@@ -98,7 +136,7 @@ class SolarQCLI:
             "q_values": q_values,
         }
 
-    def calculate_q(
+    def measure(
         self,
         freq: float,
         p1: float,
@@ -110,6 +148,36 @@ class SolarQCLI:
         manual_fluxes: Optional[tuple] = None,
         power_unit: str = "linear",
     ) -> Dict[str, Any]:
+        """Выполняет полное измерение: валидацию, расчёт Q и сборку записи.
+
+        Несмотря на название, делает больше, чем просто расчёт числа Q:
+        подставляет параметры антенны/площадки из конфигурации, проверяет
+        входные данные, при необходимости определяет угол места Солнца по
+        координатам и оценивает пригодность результата (`_assess_quality`).
+
+        Args:
+            freq: Частота измерения, ГГц.
+            p1: Мощность шума («только шум»). Единицы задаются `power_unit`.
+            p2: Мощность «Солнце + шум». Единицы задаются `power_unit`.
+            location: Координаты площадки (`latitude`/`longitude`) для
+                автоматического расчёта угла места. Игнорируется, если задан
+                `elevation_angle`.
+            elevation_angle: Угол места Солнца вручную, градусы.
+                Приоритетнее `location`.
+            beam_width: Ширина диаграммы направленности антенны, градусы.
+                Взаимоисключающе с `antenna_diameter`.
+            antenna_diameter: Диаметр зеркала антенны, м — ширина ДН
+                считается автоматически по θ = 62·λ/D.
+            manual_fluxes: Пара фиксированных значений потока Солнца
+                (8800 МГц, 15400 МГц) для интерполяции вместо данных NOAA.
+            power_unit: `"linear"` — P1/P2 в линейных единицах, `"dbm"` —
+                в дБм (показания маркера анализатора спектра).
+
+        Returns:
+            При успехе: `{"success": True, "measurement": {...}, "q_value": ...}`.
+            При ошибке валидации или расчёта: `{"success": False, "error": ...,
+            "suggestion": ...}`.
+        """
         try:
             # Значения по умолчанию из конфигурации (используются только если
             # соответствующий параметр не передан явно вызывающим кодом/флагом)
@@ -214,7 +282,7 @@ class SolarQCLI:
                             "sun_elevation": elevation_angle,
                             "suggestion": "Measure during daylight hours or specify elevation angle manually",
                         }
-                except Exception as e:
+                except Exception:
                     pass
 
             q_value = self.calculator.calculate_system_quality(
@@ -262,6 +330,18 @@ class SolarQCLI:
     def _assess_quality(
         self, q_value: float, power_ratio: float, measurement: Dict[str, Any]
     ) -> Dict[str, Any]:
+        """Оценивает пригодность результата измерения по условиям методики.
+
+        Args:
+            q_value: Рассчитанное значение добротности Q, К⁻¹.
+            power_ratio: Отношение мощностей P2/P1.
+            measurement: Словарь измерения (используются `elevation_angle`
+                и `beam_width` для проверки условий).
+
+        Returns:
+            Словарь с ключами `score` (`"good"`/`"fair"`/`"poor"`),
+            `issues`, `warnings` и `suggestions` — списки текстовых замечаний.
+        """
         issues = []
         warnings = []
         quality_score = "good"
@@ -312,6 +392,14 @@ class SolarQCLI:
         }
 
     def _get_error_suggestion(self, error_msg: str) -> str:
+        """Подбирает подсказку пользователю по тексту возникшей ошибки.
+
+        Args:
+            error_msg: Текст исключения, возникшего при расчёте.
+
+        Returns:
+            Короткая рекомендация по устранению проблемы.
+        """
         error_msg = error_msg.lower()
 
         if "network" in error_msg or "connection" in error_msg:
@@ -324,6 +412,17 @@ class SolarQCLI:
             return "Try again with different parameters or contact support"
 
     def export_history(self, export_format: str, output_path: str = None) -> bool:
+        """Экспортирует историю измерений в файл заданного формата.
+
+        Args:
+            export_format: Формат экспорта — `"json"`, `"csv"` или `"pdf"`.
+            output_path: Путь к выходному файлу. Если не задан, генерируется
+                автоматически в директории истории с меткой времени.
+
+        Returns:
+            True при успешном экспорте, False — если история пуста,
+            формат не поддерживается или возникла ошибка записи.
+        """
         history = self._load_history()
 
         if not history:
@@ -394,6 +493,15 @@ class SolarQCLI:
             return False
 
     def _export_to_pdf(self, history: List[Dict], output_path: str):
+        """Формирует PDF-отчёт по истории измерений (требует `reportlab`).
+
+        Args:
+            history: Список измерений для включения в таблицу отчёта.
+            output_path: Путь к создаваемому PDF-файлу.
+
+        Raises:
+            ImportError: Если пакет `reportlab` не установлен.
+        """
         try:
             from reportlab.lib.pagesizes import letter, A4
             from reportlab.lib import colors
@@ -502,6 +610,12 @@ class SolarQCLI:
             raise
 
     def display_measurement(self, result: Dict[str, Any]):
+        """Печатает в консоль результат одного измерения или сообщение об ошибке.
+
+        Args:
+            result: Возвращаемое значение `measure` — словарь с ключом
+                `success` и данными измерения либо описанием ошибки.
+        """
         if not result["success"]:
             print(f"\n{'=' * 50}")
             print(f"MEASUREMENT ERROR")
@@ -565,6 +679,12 @@ class SolarQCLI:
         print(f"{'=' * 60}\n")
 
     def display_history(self, limit: int = None):
+        """Печатает в консоль список сохранённых измерений.
+
+        Args:
+            limit: Сколько последних измерений показать. Если не задано,
+                показываются все.
+        """
         history = self._load_history()
 
         if not history:
@@ -608,7 +728,13 @@ class SolarQCLI:
         print(f"\n{'=' * 70}\n")
 
 
-def main():
+def _build_arg_parser() -> argparse.ArgumentParser:
+    """Собирает argparse-парсер CLI `solar-q` со всеми подкомандами.
+
+    Returns:
+        Настроенный `ArgumentParser` с подкомандами `measure`, `interactive`,
+        `history`, `export`, `average`.
+    """
     parser = argparse.ArgumentParser(
         description="Solar Q Measurement CLI - Calculate antenna system quality factor",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -667,11 +793,18 @@ Examples:
     measure_parser.add_argument(
         "--p2", type=float, required=True, help="Sun + noise power measurement"
     )
-    measure_parser.add_argument(
+    power_unit_group = measure_parser.add_mutually_exclusive_group()
+    power_unit_group.add_argument(
         "--dbm",
         action="store_true",
         help="Interpret --p1/--p2 as dBm (spectrum analyzer marker reading) "
-        "instead of linear power",
+        "instead of linear power. Overrides the config file default.",
+    )
+    power_unit_group.add_argument(
+        "--linear",
+        action="store_true",
+        help="Interpret --p1/--p2 as linear power. Overrides the config file "
+        "default (useful when the config default is dbm).",
     )
     measure_parser.add_argument(
         "--lat", type=float, help="Latitude for automatic sun position (degrees)"
@@ -734,6 +867,307 @@ Examples:
         "--last", type=int, help="Only average the last N saved measurements"
     )
 
+    return parser
+
+
+def _resolve_power_unit(cli: "SolarQCLI", dbm_flag: bool, linear_flag: bool) -> str:
+    """Определяет единицы P1/P2 с учётом флагов CLI и конфигурации.
+
+    Приоритет: `--dbm`/`--linear` > `measurement.power_unit` из конфига >
+    `"linear"`.
+
+    Args:
+        cli: Инициализированный экземпляр CLI (источник конфигурации).
+        dbm_flag: True, если передан флаг `--dbm`.
+        linear_flag: True, если передан флаг `--linear`.
+
+    Returns:
+        `"dbm"` или `"linear"`.
+    """
+    if dbm_flag:
+        return "dbm"
+    if linear_flag:
+        return "linear"
+    return cli.config["measurement"].get("power_unit", "linear")
+
+
+def _run_measure(cli: "SolarQCLI", args: argparse.Namespace) -> None:
+    """Обрабатывает команду `measure` — одно измерение по флагам CLI.
+
+    Args:
+        cli: Инициализированный экземпляр CLI.
+        args: Разобранные аргументы подкоманды `measure`.
+    """
+    location = None
+    elevation_angle = args.elevation
+
+    if args.lat and args.lon and not args.elevation:
+        location = {"latitude": args.lat, "longitude": args.lon}
+
+    power_unit = _resolve_power_unit(cli, args.dbm, args.linear)
+
+    result = cli.measure(
+        freq=args.freq,
+        p1=args.p1,
+        p2=args.p2,
+        location=location,
+        elevation_angle=elevation_angle,
+        beam_width=args.beam_width,
+        antenna_diameter=args.diameter,
+        power_unit=power_unit,
+    )
+
+    cli.display_measurement(result)
+
+    if result["success"] and args.save:
+        cli._add_to_history(result["measurement"])
+        print("Measurement saved to history")
+
+
+def _run_average(cli: "SolarQCLI", args: argparse.Namespace) -> None:
+    """Обрабатывает команду `average` — усреднение Q по формуле 7 методики.
+
+    Args:
+        cli: Инициализированный экземпляр CLI.
+        args: Разобранные аргументы подкоманды `average` (используется `--last`).
+    """
+    avg = cli.average_quality(last_n=args.last)
+    if not avg["success"]:
+        print(f"Error: {avg['error']}")
+        sys.exit(1)
+
+    q_mean_db = 10 * np.log10(avg["q_mean"])
+    print(f"\n{'=' * 60}")
+    print(f"AVERAGE Q OVER {avg['n']} MEASUREMENTS (formula 7)")
+    print(f"{'=' * 60}")
+    print(f"Q mean: {avg['q_mean']:.4e} K^-1  ({q_mean_db:.2f} dB/K)")
+    print(f"Q std:  {avg['q_std']:.4e} K^-1")
+    print(f"{'=' * 60}\n")
+
+
+def _run_history(cli: "SolarQCLI", args: argparse.Namespace) -> None:
+    """Обрабатывает команду `history` — вывод сохранённых измерений.
+
+    Args:
+        cli: Инициализированный экземпляр CLI.
+        args: Разобранные аргументы подкоманды `history` (используется `--limit`).
+    """
+    cli.display_history(limit=args.limit)
+
+
+def _run_export(cli: "SolarQCLI", args: argparse.Namespace) -> None:
+    """Обрабатывает команду `export` — выгрузку истории в файл.
+
+    Args:
+        cli: Инициализированный экземпляр CLI.
+        args: Разобранные аргументы подкоманды `export`
+            (используются `--format` и `--output`).
+    """
+    success = cli.export_history(export_format=args.format, output_path=args.output)
+    if not success:
+        sys.exit(1)
+
+
+def _prompt_float(
+    prompt: str, error_message: str = "Error: Please enter a valid number", is_valid=lambda value: True
+) -> float:
+    """Запрашивает у пользователя число, повторяя ввод, пока оно не станет валидным.
+
+    Args:
+        prompt: Текст приглашения, передаётся в `input()`.
+        error_message: Сообщение об ошибке при значении, не прошедшем `is_valid`.
+        is_valid: Предикат для дополнительной проверки диапазона значения
+            (по умолчанию любое число считается валидным).
+
+    Returns:
+        Введённое пользователем число, удовлетворяющее `is_valid`.
+    """
+    while True:
+        raw_value = input(prompt).strip()
+        try:
+            value = float(raw_value)
+        except ValueError:
+            print("Error: Please enter a valid number")
+            continue
+        if not is_valid(value):
+            print(error_message)
+            continue
+        return value
+
+
+def _prompt_interactive_measurement(cli: "SolarQCLI") -> Dict[str, Any]:
+    """Опрашивает пользователя обо всех параметрах одного измерения.
+
+    Порядок вопросов: частота -> единицы мощности -> P1 -> P2 -> способ
+    определения угла места (авто по координатам / вручную) -> ширина ДН
+    напрямую или диаметр антенны.
+
+    Args:
+        cli: Инициализированный экземпляр CLI (источник умолчания единиц
+            мощности из конфигурации).
+
+    Returns:
+        Словарь именованных аргументов, готовый к передаче в `cli.measure(**...)`.
+    """
+    freq = _prompt_float(
+        "Frequency (GHz) [e.g., 20.0]: ",
+        "Error: Frequency must be between 1.0 and 100.0 GHz",
+        is_valid=lambda value: 1.0 < value <= 100.0,
+    )
+
+    default_power_unit = cli.config["measurement"].get("power_unit", "linear")
+    unit_choice = (
+        input(
+            "Power units: linear or dBm (spectrum analyzer marker)? "
+            f"[linear/dbm, default {default_power_unit}]: "
+        )
+        .strip()
+        .lower()
+    )
+    if unit_choice == "":
+        power_unit = default_power_unit
+    else:
+        power_unit = "dbm" if unit_choice == "dbm" else "linear"
+
+    p1_hint = "-42.3" if power_unit == "dbm" else "1.0"
+    p2_hint = "-38.1" if power_unit == "dbm" else "1.1"
+    power_is_valid = lambda value: power_unit == "dbm" or value > 0
+
+    p1 = _prompt_float(
+        f"P1 - Noise power [e.g., {p1_hint}]: ",
+        "Error: P1 must be greater than 0",
+        is_valid=power_is_valid,
+    )
+    p2 = _prompt_float(
+        f"P2 - Sun + noise power [e.g., {p2_hint}]: ",
+        "Error: P2 must be greater than 0",
+        is_valid=power_is_valid,
+    )
+
+    location = None
+    elevation_angle = None
+
+    location_choice = (
+        input("\nUse automatic sun position? (y/n) [y]: ").strip().lower()
+    )
+    if location_choice == "y" or location_choice == "":
+        lat = float(input("Latitude (degrees) [e.g., 55.75]: ").strip())
+        lon = float(input("Longitude (degrees) [e.g., 37.6]: ").strip())
+        location = {"latitude": lat, "longitude": lon}
+    else:
+        elevation_angle = _prompt_float(
+            "Elevation angle (degrees) [e.g., 45.0]: ",
+            "Error: Elevation angle must be greater than 0",
+            is_valid=lambda value: value > 0,
+        )
+
+    beam_width = None
+    antenna_diameter = None
+    beam_choice = (
+        input(
+            "Specify beam width directly, or antenna dish diameter? "
+            "[beam/diameter, default beam=0.7°]: "
+        )
+        .strip()
+        .lower()
+    )
+    if beam_choice == "diameter":
+        d_input = input("Antenna dish diameter (meters) [e.g., 2.4]: ").strip()
+        if d_input:
+            antenna_diameter = float(d_input)
+    else:
+        beam_width = 0.7
+        bw_input = input(f"Beam width (degrees) [{beam_width}]: ").strip()
+        if bw_input:
+            beam_width = float(bw_input)
+
+    return {
+        "freq": freq,
+        "p1": p1,
+        "p2": p2,
+        "location": location,
+        "elevation_angle": elevation_angle,
+        "beam_width": beam_width,
+        "antenna_diameter": antenna_diameter,
+        "power_unit": power_unit,
+    }
+
+
+def _run_interactive(cli: "SolarQCLI", args: argparse.Namespace) -> None:
+    """Обрабатывает команду `interactive` — пошаговый полевой режим измерений.
+
+    Повторяет цикл «опросить параметры -> измерить -> показать результат ->
+    сохранить (опционально) -> спросить, продолжать ли», пока пользователь не
+    откажется от следующего измерения либо не прервёт ввод (Ctrl+C).
+
+    Args:
+        cli: Инициализированный экземпляр CLI.
+        args: Разобранные аргументы подкоманды `interactive`
+            (используется `--save` для автосохранения без запроса).
+    """
+    print("\n" + "=" * 60)
+    print("SOLAR Q MEASUREMENT - INTERACTIVE MODE")
+    print("=" * 60 + "\n")
+
+    auto_save = args.save
+
+    while True:
+        try:
+            print("\n--- New Measurement ---")
+
+            measurement_kwargs = _prompt_interactive_measurement(cli)
+            result = cli.measure(**measurement_kwargs)
+
+            cli.display_measurement(result)
+
+            if result["success"]:
+                if auto_save:
+                    save_choice = "y"
+                else:
+                    save_choice = (
+                        input("Save measurement to history? (y/n) [y]: ")
+                        .strip()
+                        .lower()
+                    )
+                    save_choice = save_choice if save_choice else "y"
+
+                if save_choice == "y":
+                    cli._add_to_history(result["measurement"])
+                    print("Measurement saved to history")
+
+            continue_choice = (
+                input("\nContinue with another measurement? (y/n) [n]: ")
+                .strip()
+                .lower()
+            )
+            if continue_choice != "y":
+                break
+
+        except KeyboardInterrupt:
+            print("\n\nInteractive mode interrupted")
+            break
+        except ValueError as e:
+            print(f"Invalid input: {e}")
+            continue
+
+
+_COMMAND_HANDLERS = {
+    "measure": _run_measure,
+    "average": _run_average,
+    "interactive": _run_interactive,
+    "history": _run_history,
+    "export": _run_export,
+}
+
+
+def main():
+    """Точка входа CLI `solar-q`: разбор аргументов и вызов соответствующей команды.
+
+    Поддерживаемые команды: `measure`, `interactive`, `average`, `history`,
+    `export` (см. `_COMMAND_HANDLERS`). Завершает процесс с ненулевым кодом
+    при ошибке команды.
+    """
+    parser = _build_arg_parser()
     args = parser.parse_args()
 
     if not args.command:
@@ -747,213 +1181,7 @@ Examples:
         sys.exit(1)
 
     try:
-        if args.command == "measure":
-            location = None
-            elevation_angle = args.elevation
-
-            if args.lat and args.lon and not args.elevation:
-                location = {"latitude": args.lat, "longitude": args.lon}
-
-            result = cli.calculate_q(
-                freq=args.freq,
-                p1=args.p1,
-                p2=args.p2,
-                location=location,
-                elevation_angle=elevation_angle,
-                beam_width=args.beam_width,
-                antenna_diameter=args.diameter,
-                power_unit="dbm" if args.dbm else "linear",
-            )
-
-            cli.display_measurement(result)
-
-            if result["success"] and args.save:
-                cli._add_to_history(result["measurement"])
-                print("Measurement saved to history")
-
-        elif args.command == "average":
-            avg = cli.average_quality(last_n=args.last)
-            if not avg["success"]:
-                print(f"Error: {avg['error']}")
-                sys.exit(1)
-
-            q_mean_db = 10 * np.log10(avg["q_mean"])
-            print(f"\n{'=' * 60}")
-            print(f"AVERAGE Q OVER {avg['n']} MEASUREMENTS (formula 7)")
-            print(f"{'=' * 60}")
-            print(f"Q mean: {avg['q_mean']:.4e} K^-1  ({q_mean_db:.2f} dB/K)")
-            print(f"Q std:  {avg['q_std']:.4e} K^-1")
-            print(f"{'=' * 60}\n")
-
-        elif args.command == "interactive":
-            print("\n" + "=" * 60)
-            print("SOLAR Q MEASUREMENT - INTERACTIVE MODE")
-            print("=" * 60 + "\n")
-
-            auto_save = args.save
-
-            while True:
-                try:
-                    print("\n--- New Measurement ---")
-
-                    while True:
-                        freq_in = input("Frequency (GHz) [e.g., 20.0]: ").strip()
-                        try:
-                            freq = float(freq_in)
-                            if freq <= 1.0 or freq > 100.0:
-                                print(
-                                    "Error: Frequency must be between 1.0 and 100.0 GHz"
-                                )
-                                continue
-                            break
-                        except ValueError:
-                            print("Error: Please enter a valid number")
-                            continue
-
-                    unit_choice = (
-                        input(
-                            "Power units: linear or dBm (spectrum analyzer marker)? "
-                            "[linear/dbm, default linear]: "
-                        )
-                        .strip()
-                        .lower()
-                    )
-                    power_unit = "dbm" if unit_choice == "dbm" else "linear"
-                    p1_hint = "-42.3" if power_unit == "dbm" else "1.0"
-                    p2_hint = "-38.1" if power_unit == "dbm" else "1.1"
-
-                    while True:
-                        p1_in = input(f"P1 - Noise power [e.g., {p1_hint}]: ").strip()
-                        try:
-                            p1 = float(p1_in)
-                            if power_unit == "linear" and p1 <= 0:
-                                print("Error: P1 must be greater than 0")
-                                continue
-                            break
-                        except ValueError:
-                            print("Error: Please enter a valid number")
-                            continue
-
-                    while True:
-                        p2_in = input(
-                            f"P2 - Sun + noise power [e.g., {p2_hint}]: "
-                        ).strip()
-                        try:
-                            p2 = float(p2_in)
-                            if power_unit == "linear" and p2 <= 0:
-                                print("Error: P2 must be greater than 0")
-                                continue
-                            break
-                        except ValueError:
-                            print("Error: Please enter a valid number")
-                            continue
-
-                    location = None
-                    elevation_angle = None
-
-                    location_choice = (
-                        input("\nUse automatic sun position? (y/n) [y]: ")
-                        .strip()
-                        .lower()
-                    )
-                    if location_choice == "y" or location_choice == "":
-                        lat = float(input("Latitude (degrees) [e.g., 55.75]: ").strip())
-                        lon = float(input("Longitude (degrees) [e.g., 37.6]: ").strip())
-                        location = {"latitude": lat, "longitude": lon}
-                    else:
-                        while True:
-                            el_in = input(
-                                "Elevation angle (degrees) [e.g., 45.0]: "
-                            ).strip()
-                            try:
-                                elevation_angle = float(el_in)
-                                if elevation_angle <= 0:
-                                    print(
-                                        "Error: Elevation angle must be greater than 0"
-                                    )
-                                    continue
-                                break
-                            except ValueError:
-                                print("Error: Please enter a valid number")
-                                continue
-
-                    beam_width = None
-                    antenna_diameter = None
-                    beam_choice = (
-                        input(
-                            "Specify beam width directly, or antenna dish diameter? "
-                            "[beam/diameter, default beam=0.7°]: "
-                        )
-                        .strip()
-                        .lower()
-                    )
-                    if beam_choice == "diameter":
-                        d_input = input(
-                            "Antenna dish diameter (meters) [e.g., 2.4]: "
-                        ).strip()
-                        if d_input:
-                            antenna_diameter = float(d_input)
-                    else:
-                        beam_width = 0.7
-                        bw_input = input(
-                            f"Beam width (degrees) [{beam_width}]: "
-                        ).strip()
-                        if bw_input:
-                            beam_width = float(bw_input)
-
-                    result = cli.calculate_q(
-                        freq=freq,
-                        p1=p1,
-                        p2=p2,
-                        location=location,
-                        elevation_angle=elevation_angle,
-                        beam_width=beam_width,
-                        antenna_diameter=antenna_diameter,
-                        power_unit=power_unit,
-                    )
-
-                    cli.display_measurement(result)
-
-                    if result["success"]:
-                        if auto_save:
-                            save_choice = "y"
-                        else:
-                            save_choice = (
-                                input("Save measurement to history? (y/n) [y]: ")
-                                .strip()
-                                .lower()
-                            )
-                            save_choice = save_choice if save_choice else "y"
-
-                        if save_choice == "y":
-                            cli._add_to_history(result["measurement"])
-                            print("Measurement saved to history")
-
-                    continue_choice = (
-                        input("\nContinue with another measurement? (y/n) [n]: ")
-                        .strip()
-                        .lower()
-                    )
-                    if continue_choice != "y":
-                        break
-
-                except KeyboardInterrupt:
-                    print("\n\nInteractive mode interrupted")
-                    break
-                except ValueError as e:
-                    print(f"Invalid input: {e}")
-                    continue
-
-        elif args.command == "history":
-            cli.display_history(limit=args.limit)
-
-        elif args.command == "export":
-            success = cli.export_history(
-                export_format=args.format, output_path=args.output
-            )
-            if not success:
-                sys.exit(1)
-
+        _COMMAND_HANDLERS[args.command](cli, args)
     except KeyboardInterrupt:
         print("\nOperation interrupted")
         sys.exit(1)
