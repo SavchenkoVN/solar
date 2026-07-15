@@ -220,6 +220,15 @@ class SolarQCLI:
                     "suggestion": "Check your sun+noise power measurement (P2) and ensure it's a positive value",
                 }
 
+            if p2 <= p1:
+                return {
+                    "success": False,
+                    "error": f"Invalid P1/P2: P2 ({p2:.4g}) must be greater than P1 ({p1:.4g})",
+                    "suggestion": "P2 is the sun+noise reading and must exceed P1 (noise-only). "
+                    "Check that P1/P2 were not swapped, and that the antenna was pointed "
+                    "at the sun for P2.",
+                }
+
             if freq <= 1.0 or freq > 100.0:
                 return {
                     "success": False,
@@ -919,7 +928,10 @@ def _run_measure(cli: "SolarQCLI", args: argparse.Namespace) -> None:
 
     cli.display_measurement(result)
 
-    if result["success"] and args.save:
+    if not result["success"]:
+        sys.exit(1)
+
+    if args.save:
         cli._add_to_history(result["measurement"])
         print("Measurement saved to history")
 
