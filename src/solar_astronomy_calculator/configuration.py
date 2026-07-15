@@ -74,8 +74,8 @@ class ConfigurationManager:
                 "cassiopeia_a": {
                     "name": "Cassiopeia A",
                     "alias": ["cassiopeia", "casa"],
-                    "coeff1": 7.256,
-                    "coeff2": 1.279,
+                    "coeff1": 5.745,
+                    "coeff2": 0.770,
                     "reference_year": 1980,
                     "temporal_correction": 0.0097,
                     "description": "Supernova remnant with temporal flux decay",

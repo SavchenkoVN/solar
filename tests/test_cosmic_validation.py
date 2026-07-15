@@ -529,7 +529,7 @@ class TestConfiguration(unittest.TestCase):
             "Cassiopeia A name should be correct",
         )
         self.assertEqual(
-            cassiopeia_config["coeff1"], 7.256, "Cassiopeia A coeff1 should be 7.256"
+            cassiopeia_config["coeff1"], 5.745, "Cassiopeia A coeff1 should be 5.745"
         )
 
         # Test alias match

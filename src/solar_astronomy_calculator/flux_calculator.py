@@ -315,7 +315,7 @@ class FluxDensityCalculator:
 
 # Standard cosmic source flux coefficients
 SOURCE_COEFFICIENTS = {
-    "cassiopeia_a": {"coeff1": 7.256, "coeff2": 1.279},
+    "cassiopeia_a": {"coeff1": 5.745, "coeff2": 0.770},
     "taurus_a": {"coeff1": 3.794, "coeff2": 0.278},
     "cygnus_a": {"coeff1": 7.256, "coeff2": 1.279},
     "orion_a": {"coeff1": 3.317, "coeff2": 0.204},
